@@ -82,6 +82,9 @@ public final class WorldGraveStore extends SavedData implements GraveStore {
         t.putInt("Stacks", g.stacks());
         t.putLong("Revision", g.revision());
         t.putByteArray("Data", g.data());
+        if (g.publicAt() > 0) {
+            t.putLong("PublicAt", g.publicAt()); // RG-IS1: absent (0) for the usual private time
+        }
         return t;
     }
 
@@ -91,7 +94,8 @@ public final class WorldGraveStore extends SavedData implements GraveStore {
         }
         return new Grave(t.getUUID("Id"), t.getUUID("Owner"), t.getString("OwnerName"), t.getString("Server"), t.getString("Dimension"),
                 t.getInt("X"), t.getInt("Y"), t.getInt("Z"), t.getBoolean("Placed"), t.getLong("DiedAt"), t.getLong("TouchedAt"),
-                t.getLong("ArchivedAt"), t.getInt("Xp"), t.getInt("Stacks"), t.getLong("Revision"), t.getByteArray("Data"));
+                t.getLong("ArchivedAt"), t.getInt("Xp"), t.getInt("Stacks"), t.getLong("Revision"), t.getByteArray("Data"),
+                t.getLong("PublicAt"));
     }
 
     private <T> CompletableFuture<T> changed(T value, boolean dirty) {

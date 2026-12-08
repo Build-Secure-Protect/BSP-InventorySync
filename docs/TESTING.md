@@ -497,3 +497,20 @@ With BSP-InventorySync 0.8.4 and a BSP-Core that has `/bsp season reset` on two 
 - [ ] Restart B, log in there: still nothing from before the reset.
 - [ ] `/invsync snapshots <name>` still lists the old snapshots; `/invsync restore <name> <version>` of one from before the reset (they are online) brings the old inventory back. They log out and in, on A and then on B: the old inventory stays (BSP-Core does not wipe them again).
 - [ ] A new `/invsync give` and a new death after the reset work as usual.
+
+## 2026-12-08: graves open at once in arena battles (RG-IS1, 0.9.0)
+
+Covered headlessly (7 new GameTests in `ArenaGraveTests` and 1 in `GraveBorderTests`, 253 in all, run twice; five deliberate breaks each caught; Region Guard's answer comes from a test hook, since the dev run has no Region Guard): a fall death where Region Guard says "open" gives a grave public from the death, its headstone public from the death and reading "Right-click to open" for anyone, the "Anyone may open it now." line, opened by someone else by id and by a right-click, kept through a save and load of the world's data, and still open when its headstone shows a later time; Region Guard is asked once, at the death spot, also when the grave stands elsewhere (a death in water), and for a void death at the same x and z at the world's floor; the same death outside a battle keeps the private hour (refused to others by id, nothing new written); a PvP death in a battle makes no grave, leaves the drops and does not ask Region Guard; a battle's grave moved inside the world border keeps its time (its new headstone public from the death); a battle's grave made on server a is open to anyone on server b, its time kept in the shared store and through an opening; Region Guard missing, older (no `gravesOpen`), failing or with no service all read as "not open", and an older grave (no time of its own) follows the setting.
+
+Not covered headlessly: the real Region Guard (API 12, its `graves-open` flag and battles), MySQL (the new column, adding it to an existing table, a database user without the right to add it), the client headstone text in game, two real servers.
+
+With BSP-InventorySync 0.9.0 and BSP-Region Guard with API 12 on a server with an arena:
+
+- [ ] Start the server against the existing database: the log says "added the column public_at to <prefix>graves" once; a second start says nothing about it.
+- [ ] Start an arena battle. A player dies to a fall or a mob inside the arena: a grave appears, the player is told "... Anyone may open it now.", and a second player sees "Right-click to open" on the headstone and can open it at once.
+- [ ] The second player can also open it after a restart of the server, and (network) the owner's `/grave` on another server lists it as usual.
+- [ ] A PvP kill in the battle: no grave, the drops lie on the ground.
+- [ ] (If the arena has a void edge) a player who falls into the void during the battle: their grave (or `/grave` entry) is open to others at once.
+- [ ] After the battle ends, a death in the arena gives a grave that others must wait for ("Public in 59:..").
+- [ ] A death outside any arena during the battle: the usual private hour.
+

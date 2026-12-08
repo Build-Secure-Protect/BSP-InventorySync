@@ -381,9 +381,13 @@ public final class GraveService implements com.mrgregles.bsp_inventorysync.sync.
         CompactMachines.markTree(extraData, CompactMachines.localMark(serverId())); // machines inside backpacks and danks
         GraveContents contents = new GraveContents(entries, extraData);
         UUID graveId = UUID.randomUUID();
-        boolean placed = spot.isPresent() && placeBlock(graveLevel, where, player.getDirection(), graveId, id, name, now, now + privateMs, sync.get() != null, player.getGameProfile());
+        // RG-IS1: asked at the death spot, not where the grave ends up; inside an arena during its battle the grave is open to everyone at once
+        boolean openAtOnce = com.mrgregles.bsp_inventorysync.compat.RegionGuard.gravesOpen(level, askAt(level, deathPos));
+        long publicAt = openAtOnce ? now : 0;
+        boolean placed = spot.isPresent() && placeBlock(graveLevel, where, player.getDirection(), graveId, id, name, now, openAtOnce ? now : now + privateMs,
+                sync.get() != null, player.getGameProfile());
         Grave grave = new Grave(graveId, id, name, serverId(), graveLevel.dimension().location().toString(),
-                where.getX(), where.getY(), where.getZ(), placed, now, now, 0, xp, entries.size(), 0, contents.encode());
+                where.getX(), where.getY(), where.getZ(), placed, now, now, 0, xp, entries.size(), 0, contents.encode(), publicAt);
 
         SyncService synced = sync.get();
         if (synced != null) {
@@ -485,16 +489,33 @@ public final class GraveService implements com.mrgregles.bsp_inventorysync.sync.
     }
 
     private void tell(ServerPlayer player, Grave g) {
-        Component line;
+        player.sendSystemMessage(deathLine(g));
+    }
+
+    /**
+     * Where Region Guard is asked about a death (RG-IS1): the death spot, its height kept inside the world, so a player
+     * knocked into the void (or far above the build limit) is asked about at the same x and z at the world's floor (or top).
+     */
+    public static BlockPos askAt(ServerLevel level, BlockPos deathPos) {
+        int y = Math.max(level.getMinBuildHeight(), Math.min(level.getMaxBuildHeight() - 1, deathPos.getY()));
+        return y == deathPos.getY() ? deathPos : new BlockPos(deathPos.getX(), y, deathPos.getZ());
+    }
+
+    /** What the player is told when their grave is made. Public for the GameTests. */
+    public static Component deathLine(Grave g) {
+        net.minecraft.network.chat.MutableComponent line;
         if (g.placed()) {
             String server = g.serverId().isEmpty() ? "" : " on " + g.serverId();
             line = Component.literal("Your grave is at ").append(Component.literal(g.x() + " " + g.y() + " " + g.z()).withStyle(ChatFormatting.GREEN))
                     .append(" in ").append(Component.literal(dimensionName(g.dimension())).withStyle(ChatFormatting.GREEN))
                     .append(Component.literal(server)).append(".");
+            if (g.publicAt() > 0 && g.publicAt() <= g.diedAt()) {
+                line = line.append(" Anyone may open it now."); // RG-IS1: an arena battle's grave
+            }
         } else {
             line = Component.literal("Your grave found nowhere to stand. Everything is kept safe: recover it with /grave.").withStyle(ChatFormatting.GOLD);
         }
-        player.sendSystemMessage(line);
+        return line;
     }
 
     /** "the Overworld", "the Nether", "the End", else the dimension's id. */
@@ -929,7 +950,7 @@ public final class GraveService implements com.mrgregles.bsp_inventorysync.sync.
         BlockPos old = new BlockPos(g.x(), g.y(), g.z());
         level.getChunk(old); // loaded, so the old headstone is read
         net.minecraft.core.Direction facing = net.minecraft.core.Direction.NORTH;
-        long publicAt = g.diedAt() + privateMs;
+        long publicAt = g.opensAt(privateMs);
         boolean networked = network() != null;
         com.mojang.authlib.GameProfile profile = null;
         if (level.getBlockEntity(old) instanceof GraveBlockEntity be && g.id().equals(be.graveId())) {
@@ -937,7 +958,9 @@ public final class GraveService implements com.mrgregles.bsp_inventorysync.sync.
             if (state.hasProperty(GraveBlock.FACING)) {
                 facing = state.getValue(GraveBlock.FACING);
             }
-            publicAt = be.publicAt();
+            if (g.publicAt() <= 0) {
+                publicAt = be.publicAt(); // the time its headstone showed; a grave with its own time (RG-IS1) keeps that
+            }
             networked = be.networked();
             profile = be.profile();
         }

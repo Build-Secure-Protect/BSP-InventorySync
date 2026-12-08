@@ -47,7 +47,7 @@ import java.util.function.BiConsumer;
  * Opening graves and taking from them (D25 2b, 3a, 23a, 24a).
  *
  * <p>Who may open one: its owner at any time; anyone else once it is public ({@code graves.privateMinutes} after the
- * death, as its block shows). The first to open it gets all its experience points. Every opening counts as touching
+ * death, as its block shows, or at once for a grave made during an arena battle, RG-IS1, which keeps that time). The first to open it gets all its experience points. Every opening counts as touching
  * it (the 7-day and 30-day clocks start again). A player whose own data is still arriving opens nothing.
  *
  * <p>Taking is written before it is handed over: the grave without the taken stacks is stored at the revision the
@@ -146,7 +146,7 @@ public final class GraveAccess {
     }
 
     public boolean mayOpen(UUID viewer, Grave g, long now) {
-        return mayOpen(viewer, g, now, g.diedAt() + graves.privateMs());
+        return mayOpen(viewer, g, now, g.opensAt(graves.privateMs()));
     }
 
     private boolean mayOpen(UUID viewer, Grave g, long now, long publicAt) {
@@ -229,7 +229,8 @@ public final class GraveAccess {
                 refuse(viewer, "This grave has been put away. An admin can still return it.", result);
                 return;
             }
-            long until = publicAt != null ? publicAt : g.diedAt() + graves.privateMs();
+            // RG-IS1: a grave with its own public time (an arena battle's) keeps it everywhere; else the time its headstone shows, else the setting's
+            long until = g.publicAt() > 0 ? g.publicAt() : publicAt != null ? publicAt : g.opensAt(graves.privateMs());
             if (!admin && !mayOpen(viewer.getUUID(), g, now, until)) {
                 refuse(viewer, g.ownerName() + "'s grave: only " + g.ownerName() + " may open it for another " + GraveText.clock(until - now) + ".", result);
                 return;

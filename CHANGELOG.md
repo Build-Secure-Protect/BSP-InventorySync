@@ -4,6 +4,12 @@ All notable changes to BSP-InventorySync are recorded here. The format follows [
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-08
+
+### Added
+- **Graves open at once in arena battles** (Region Guard's request RG-IS1, its decisions D276 and D277). During a BSP-Region Guard arena battle, a death that is not a PvP kill still makes a grave, but anyone may open it at once from its headstone instead of after `graves.privateMinutes` (the headstone reads "Right-click to open" for everyone), on every server of the network and after a restart, and it keeps that when it is moved inside the world border. The dying player is told "Anyone may open it now." Region Guard is asked at the death spot (its `graves-open` flag, set inside an arena while its battle runs, or by an admin on any region), not where the grave ends up standing; a player knocked into the void is asked about at the same x and z at the bottom of the world. PvP kills are unchanged (no grave, the drops stay for the killer), and so are graves outside battles. Needs BSP-Region Guard with API 12; without Region Guard, or with an older one, graves are as before.
+- Each grave can now keep a time of its own from which anyone may open it: a new column `public_at` in the database's graves table (a number, 0 for the usual `graves.privateMinutes`) and the same in a world's own grave data. The column is added when the server starts if it is missing (added only, never removed or renamed); a server that cannot add it logs an error, tries again every 5 minutes, and meanwhile keeps arena graves private for the usual time (on the server where the player died, the headstone still opens at once). Adding the column waits at most 5 seconds for the table, so a backup holding it cannot stall the graves. A server still on 0.8.4 ignores the column, so it keeps such a grave private for the usual time until it is updated.
+
 ## [0.8.4] - 2026-11-24
 
 ### Added

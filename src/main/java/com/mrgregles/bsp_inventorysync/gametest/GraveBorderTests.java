@@ -251,6 +251,34 @@ public class GraveBorderTests {
         return f.join();
     }
 
+    @GameTest(template = EMPTY, batch = "gb1_arena")
+    public static void an_arena_battles_grave_moved_inside_the_border_stays_open_to_everyone(GameTestHelper h) {
+        floorAlongX(h, 3);
+        int edge = h.absolutePos(new BlockPos(8, 0, 0)).getX();
+        double[] before = vanillaEastEdge(h, edge);
+        try {
+            GraveService graves = service(h);
+            UUID owner = UUID.randomUUID();
+            BlockPos oldAt = h.absolutePos(new BlockPos(6, 1, 3));
+            // RG-IS1: the record says open from the death; its old headstone says two hours (the record wins)
+            Grave close = standing(h, graves, oldAt, owner);
+            Grave open = new Grave(close.id(), close.owner(), close.ownerName(), close.serverId(), close.dimension(), close.x(), close.y(), close.z(), true,
+                    close.diedAt(), close.touchedAt(), 0, 0, close.stacks(), close.revision(), close.data(), close.diedAt());
+            graves.local().deleteGrave(close.id(), close.revision()).join();
+            graves.local().addGrave(open).join();
+
+            h.assertTrue(graves.moveFromBorders().join() == 1, "moved");
+            Grave after = graves.local().grave(open.id()).join().orElseThrow();
+            BlockPos newAt = h.absolutePos(new BlockPos(2, 1, 3));
+            h.assertTrue(at(after).equals(newAt) && after.publicAt() == open.diedAt(), "moved, keeping its own time: " + after);
+            h.assertTrue(h.getLevel().getBlockEntity(newAt) instanceof GraveBlockEntity be && be.publicAt() == open.diedAt(),
+                    "the new headstone is public from the death, not two hours after");
+        } finally {
+            restore(h, before);
+        }
+        h.succeed();
+    }
+
     @GameTest(template = EMPTY, batch = "gb1_move")
     public static void graves_already_too_close_to_the_border_are_moved_inside_at_the_start(GameTestHelper h) {
         floorAlongX(h, 3);

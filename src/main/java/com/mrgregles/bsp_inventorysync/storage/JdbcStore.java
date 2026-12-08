@@ -103,7 +103,8 @@ public final class JdbcStore implements SyncStore {
                         + "server_id VARCHAR(64) NOT NULL, dimension VARCHAR(255) NOT NULL, x INT NOT NULL, y INT NOT NULL, z INT NOT NULL, "
                         + "placed TINYINT NOT NULL, died_at BIGINT NOT NULL, touched_at BIGINT NOT NULL, archived_at BIGINT NOT NULL DEFAULT 0, "
                         + "xp INT NOT NULL, stacks INT NOT NULL, revision BIGINT NOT NULL, data MEDIUMBLOB NOT NULL, "
-                        + "INDEX (owner), INDEX (touched_at))");
+                        + "public_at BIGINT NOT NULL DEFAULT 0, INDEX (owner), INDEX (touched_at))");
+                publicAtColumn(conn()); // RG-IS1: a table made by 0.8.4 or earlier gets the column now
                 try (ResultSet rs = st.executeQuery("SELECT @@max_allowed_packet")) {
                     if (rs.next() && rs.getLong(1) < 16L * 1024 * 1024) {
                         BSPInventorySync.LOGGER.warn("BSP-InventorySync: the database's max_allowed_packet is {} KB; a player with a very full inventory can exceed it and fail to save. 16 MB or more is safe.", rs.getLong(1) / 1024);
@@ -193,6 +194,9 @@ public final class JdbcStore implements SyncStore {
     public CompletableFuture<Snapshot> saveWithGraves(UUID player, String serverId, SaveCause cause, byte[] data, List<Grave> newGraves) {
         return run(() -> {
             Connection c = conn();
+            // RG-IS1: settled before the transaction and used for all its graves, as checking or adding the column inside it
+            // would commit it part-way (MySQL commits before an ALTER, even a refused one); plain saves never look
+            boolean withPublicAt = !newGraves.isEmpty() && publicAtColumn(c);
             c.setAutoCommit(false);
             try {
                 try (PreparedStatement ps = c.prepareStatement("INSERT IGNORE INTO " + players + " (player) VALUES (?)")) {
@@ -223,7 +227,7 @@ public final class JdbcStore implements SyncStore {
                     ps.executeUpdate();
                 }
                 for (Grave g : newGraves) {
-                    insertGrave(c, g); // in the same transaction: the graves land with this snapshot or not at all
+                    insertGrave(c, g, withPublicAt); // in the same transaction: the graves land with this snapshot or not at all
                 }
                 c.commit();
                 return new Snapshot(player, version, serverId, now, cause, false, data);
@@ -577,27 +581,120 @@ public final class JdbcStore implements SyncStore {
     // ------------------------------------------------------------------ graves
 
     private static final String GRAVE_COLUMNS = "id, owner, owner_name, server_id, dimension, x, y, z, placed, died_at, touched_at, archived_at, xp, stacks, revision, data";
+    private static final String PUBLIC_AT = "public_at";
+    private static final long PUBLIC_AT_RETRY_MS = 5 * 60_000L;
+    private static final int ALTER_LOCK_WAIT_SECONDS = 5;
+    private static final int UNKNOWN_COLUMN = 1054;
 
-    private static Grave graveRow(ResultSet rs) throws SQLException {
+    /** RG-IS1: whether the graves table has {@code public_at}; null until known. Worker thread only. */
+    private Boolean publicAtColumn;
+    private long publicAtRetryAt;
+
+    /**
+     * Whether the graves table has the {@code public_at} column (RG-IS1), adding it when it is missing: added only, never
+     * removed or renamed. Another server adding it at the same moment is fine. When it cannot be added (no ALTER right),
+     * graves are read and written without it, so an arena grave keeps the usual private time; tried again every 5 minutes.
+     */
+    private boolean publicAtColumn(Connection c) throws SQLException {
+        if (publicAtColumn != null && (publicAtColumn || System.currentTimeMillis() < publicAtRetryAt)) {
+            return publicAtColumn;
+        }
+        if (!c.getAutoCommit()) {
+            return Boolean.TRUE.equals(publicAtColumn); // never inside a transaction (see saveWithGraves)
+        }
+        boolean has;
+        try (PreparedStatement ps = c.prepareStatement("SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?")) {
+            ps.setString(1, graves);
+            ps.setString(2, PUBLIC_AT);
+            try (ResultSet rs = ps.executeQuery()) {
+                has = rs.next();
+            }
+        }
+        if (!has) {
+            try (Statement st = c.createStatement()) {
+                long lockWait = 0;
+                try (ResultSet rs = st.executeQuery("SELECT @@SESSION.lock_wait_timeout")) {
+                    if (rs.next()) {
+                        lockWait = rs.getLong(1);
+                    }
+                }
+                // a backup or an open client holding the table would otherwise keep the ALTER (and every grave query behind it) waiting
+                st.execute("SET SESSION lock_wait_timeout = " + ALTER_LOCK_WAIT_SECONDS);
+                try {
+                    st.executeUpdate("ALTER TABLE " + graves + " ADD COLUMN " + PUBLIC_AT + " BIGINT NOT NULL DEFAULT 0");
+                } finally {
+                    if (lockWait > 0) {
+                        try {
+                            st.execute("SET SESSION lock_wait_timeout = " + lockWait);
+                        } catch (SQLException ignored) {
+                            // the ALTER's own outcome is what matters; a broken connection is reopened anyway
+                        }
+                    }
+                }
+                BSPInventorySync.LOGGER.info("BSP-InventorySync: added the column {} to {} (graves open at once in arena battles)", PUBLIC_AT, graves);
+                has = true;
+            } catch (SQLException e) {
+                if (e.getErrorCode() == 1060) { // duplicate column: another server added it meanwhile
+                    has = true;
+                } else if (e.getErrorCode() == 1146) { // no graves table yet (the tables were never made): asked again next time
+                    throw e;
+                } else {
+                    BSPInventorySync.LOGGER.error("BSP-InventorySync: the column {} could not be added to {} ({}); graves made during arena battles keep the usual "
+                            + "private time until it is added", PUBLIC_AT, graves, e.toString());
+                    publicAtRetryAt = System.currentTimeMillis() + PUBLIC_AT_RETRY_MS;
+                }
+            }
+        }
+        publicAtColumn = has;
+        return has;
+    }
+
+    private static String columns(boolean withPublicAt) {
+        return withPublicAt ? GRAVE_COLUMNS + ", " + PUBLIC_AT : GRAVE_COLUMNS;
+    }
+
+    private static Grave graveRow(ResultSet rs, boolean withPublicAt) throws SQLException {
         return new Grave(UUID.fromString(rs.getString("id")), UUID.fromString(rs.getString("owner")), rs.getString("owner_name"),
                 rs.getString("server_id"), rs.getString("dimension"), rs.getInt("x"), rs.getInt("y"), rs.getInt("z"), rs.getInt("placed") != 0,
                 rs.getLong("died_at"), rs.getLong("touched_at"), rs.getLong("archived_at"), rs.getInt("xp"), rs.getInt("stacks"),
-                rs.getLong("revision"), rs.getBytes("data"));
+                rs.getLong("revision"), rs.getBytes("data"), withPublicAt ? rs.getLong(PUBLIC_AT) : 0);
     }
 
-    private static List<Grave> graveRows(PreparedStatement ps) throws SQLException {
+    private List<Grave> graveRows(Connection c, String sqlAfterColumns, SqlBinder bind) throws SQLException {
+        boolean withPublicAt = publicAtColumn(c);
         List<Grave> out = new ArrayList<>();
-        try (ResultSet rs = ps.executeQuery()) {
-            while (rs.next()) {
-                out.add(graveRow(rs));
+        try (PreparedStatement ps = c.prepareStatement("SELECT " + columns(withPublicAt) + " FROM " + graves + " " + sqlAfterColumns)) {
+            bind.bind(ps);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(graveRow(rs, withPublicAt));
+                }
             }
+        } catch (SQLException e) {
+            columnGone(e);
+            throw e;
         }
         return out;
     }
 
+    /** The column known to be there has gone (a database restored from before it): look again at the next call. */
+    private void columnGone(SQLException e) {
+        if (e.getErrorCode() == UNKNOWN_COLUMN) {
+            publicAtColumn = null;
+        }
+    }
+
+    @FunctionalInterface
+    private interface SqlBinder {
+        void bind(PreparedStatement ps) throws SQLException;
+    }
+
     @Override
     public CompletableFuture<Boolean> addGrave(Grave g) {
-        return run(() -> insertGrave(conn(), g));
+        return run(() -> {
+            Connection c = conn();
+            return insertGrave(c, g, publicAtColumn(c));
+        });
     }
 
     /**
@@ -605,10 +702,10 @@ public final class JdbcStore implements SyncStore {
      * rather than {@code INSERT IGNORE}, which would also turn a too-long value or a too-big blob into a warning and
      * store it cut short.
      */
-    private boolean insertGrave(Connection c, Grave g) throws SQLException {
+    private boolean insertGrave(Connection c, Grave g, boolean withPublicAt) throws SQLException {
         {
-            try (PreparedStatement ps = c.prepareStatement("INSERT INTO " + graves + " (" + GRAVE_COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                    + "ON DUPLICATE KEY UPDATE id = id")) {
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO " + graves + " (" + columns(withPublicAt) + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
+                    + (withPublicAt ? ", ?" : "") + ") ON DUPLICATE KEY UPDATE id = id")) {
                 ps.setString(1, g.id().toString());
                 ps.setString(2, g.owner().toString());
                 ps.setString(3, g.ownerName().length() > 64 ? g.ownerName().substring(0, 64) : g.ownerName());
@@ -625,7 +722,16 @@ public final class JdbcStore implements SyncStore {
                 ps.setInt(14, g.stacks());
                 ps.setLong(15, g.revision());
                 ps.setBytes(16, g.data());
+                if (withPublicAt) {
+                    ps.setLong(17, g.publicAt());
+                } else if (g.publicAt() > 0) {
+                    BSPInventorySync.LOGGER.warn("BSP-InventorySync: grave {} ({}'s) should be open to everyone at once, but the database has no {} column: "
+                            + "it keeps the usual private time", g.shortId(), g.ownerName(), PUBLIC_AT);
+                }
                 return ps.executeUpdate() == 1; // 1 inserted; 0 when the id is already there
+            } catch (SQLException e) {
+                columnGone(e);
+                throw e;
             }
         }
     }
@@ -633,21 +739,15 @@ public final class JdbcStore implements SyncStore {
     @Override
     public CompletableFuture<Optional<Grave>> grave(UUID id) {
         return run(() -> {
-            try (PreparedStatement ps = conn().prepareStatement("SELECT " + GRAVE_COLUMNS + " FROM " + graves + " WHERE id = ?")) {
-                ps.setString(1, id.toString());
-                List<Grave> rows = graveRows(ps);
-                return rows.isEmpty() ? Optional.<Grave>empty() : Optional.of(rows.get(0));
-            }
+            List<Grave> rows = graveRows(conn(), "WHERE id = ?", ps -> ps.setString(1, id.toString()));
+            return rows.isEmpty() ? Optional.<Grave>empty() : Optional.of(rows.get(0));
         });
     }
 
     @Override
     public CompletableFuture<List<Grave>> graves(UUID owner) {
         return run(() -> {
-            try (PreparedStatement ps = conn().prepareStatement("SELECT " + GRAVE_COLUMNS + " FROM " + graves + " WHERE owner = ? ORDER BY died_at DESC")) {
-                ps.setString(1, owner.toString());
-                return graveRows(ps);
-            }
+            return graveRows(conn(), "WHERE owner = ? ORDER BY died_at DESC", ps -> ps.setString(1, owner.toString()));
         });
     }
 
@@ -689,22 +789,17 @@ public final class JdbcStore implements SyncStore {
     @Override
     public CompletableFuture<List<Grave>> gravesTouchedBefore(long before, int limit) {
         return run(() -> {
-            try (PreparedStatement ps = conn().prepareStatement("SELECT " + GRAVE_COLUMNS + " FROM " + graves + " WHERE touched_at < ? ORDER BY touched_at ASC LIMIT ?")) {
+            return graveRows(conn(), "WHERE touched_at < ? ORDER BY touched_at ASC LIMIT ?", ps -> {
                 ps.setLong(1, before);
                 ps.setInt(2, Math.max(0, limit));
-                return graveRows(ps);
-            }
+            });
         });
     }
 
     @Override
     public CompletableFuture<List<Grave>> placedGraves(String serverId) {
         return run(() -> {
-            try (PreparedStatement ps = conn().prepareStatement("SELECT " + GRAVE_COLUMNS + " FROM " + graves
-                    + " WHERE server_id = ? AND placed = 1 AND archived_at = 0 AND (stacks > 0 OR xp > 0)")) {
-                ps.setString(1, serverId);
-                return graveRows(ps);
-            }
+            return graveRows(conn(), "WHERE server_id = ? AND placed = 1 AND archived_at = 0 AND (stacks > 0 OR xp > 0)", ps -> ps.setString(1, serverId));
         });
     }
 

@@ -510,7 +510,20 @@ With BSP-InventorySync 0.9.0 and BSP-Region Guard with API 12 on a server with a
 - [ ] Start an arena battle. A player dies to a fall or a mob inside the arena: a grave appears, the player is told "... Anyone may open it now.", and a second player sees "Right-click to open" on the headstone and can open it at once.
 - [ ] The second player can also open it after a restart of the server, and (network) the owner's `/grave` on another server lists it as usual.
 - [ ] A PvP kill in the battle: no grave, the drops lie on the ground.
-- [ ] (If the arena has a void edge) a player who falls into the void during the battle: their grave (or `/grave` entry) is open to others at once.
+- [ ] A player knocked into the void under a running arena: their grave (or `/grave` entry) is open to others at once (Region Guard 0.11.1 counts the floor of an arena's column as inside it).
 - [ ] After the battle ends, a death in the arena gives a grave that others must wait for ("Public in 59:..").
 - [ ] A death outside any arena during the battle: the usual private hour.
 
+## 2026-12-10: raid kit gear in graves (0.9.1)
+
+Covered headlessly (7 new GameTests in `KitGearTests`, 260 in all, run twice after the audit AUD-14, against BSP-Core 1.31.0, calling BSP-Core's own `RaidKitGuard.ejectFromForeignSlots` as its player tick does; before the fix the grave test showed 6 marked copies handed out after three ticks with redraws, the grave still holding both originals; each of the four fixes undone fails its test): a grave holding a marked sword and a box holding marked apples shows unmarked pictures (the box keeps its contents), BSP-Core hands out nothing after ticks and redraws, Take all gives the real marked stacks and BSP-Core leaves them in the inventory; the waiting-items popup shows a marked chestplate unmarked, hands out nothing, and Deposit gives the real one; the admin editor on a raider shows their marked sword unmarked and the admin gets no copy; taking from a grave made on another server leaves its raid kit gear behind (removed) and hands over the rest, while a grave of this server hands kit gear over; with a full inventory the kit gear (a box holding marked pearls) is still removed and the rest waits; an admin return of such a grave reports only what arrived; an admin who disconnects holding an item on the editor's cursor keeps nothing (inventory and saved snapshot) and the edited player keeps it. Seven fixes, each undone, fail their test.
+
+Not covered headlessly: the real client (the picture tooltip has no BSP-Core raid kit line), Region Guard's raids, two real servers, kit gear inside a Sophisticated Backpack or a dank (left to BSP-Core: request RK-IS1).
+
+With BSP-InventorySync 0.9.1, BSP-Core 1.31.0 and Region Guard 0.11.1 on a raid server:
+
+- [ ] A raider dies to a mob or a fall carrying raid kit gear: another raider opens the grave and sees the gear; no copy appears in their inventory while the screen is open, however often they click.
+- [ ] Taking the gear (one stack, or Take all) gives the real gear; the grave no longer shows it.
+- [ ] On a main server, `/grave recover` on a raid grave that still holds kit gear: everything else is handed over, and "N stacks of raid kit gear stayed behind" is shown.
+- [ ] `/invsync edit` on a raider who carries kit gear: no copy reaches the admin's inventory.
+- [ ] An admin opens `/invsync edit <player>`, picks a stack up onto the cursor and disconnects: on rejoining, the admin does not have it, and the player still does.

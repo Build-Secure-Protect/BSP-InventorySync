@@ -177,7 +177,8 @@ public final class GraveMenu extends ChestMenu {
         for (Map.Entry<Integer, int[]> e : layout(contents.entries()).entrySet()) {
             if (e.getValue()[0] == page) {
                 shown.put(e.getValue()[1], e.getKey());
-                view.setItem(e.getValue()[1], contents.entries().get(e.getKey()).stack().copy());
+                // a picture: never BSP-Core's raid kit mark, or BSP-Core would hand it out as a real copy
+                view.setItem(e.getValue()[1], com.mrgregles.bsp_inventorysync.compat.BspCore.picture(contents.entries().get(e.getKey()).stack()));
             }
         }
         for (int i = ITEMS; i < SLOTS; i++) {

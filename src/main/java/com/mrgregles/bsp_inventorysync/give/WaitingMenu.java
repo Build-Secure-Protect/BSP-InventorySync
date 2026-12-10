@@ -121,7 +121,7 @@ public final class WaitingMenu extends ChestMenu {
             if (i < shown) {
                 s = rows.size() > GiveService.SHOWN && i == GiveService.SHOWN - 1
                         ? icon(Items.PAPER, "+" + (rows.size() - GiveService.SHOWN + 1) + " more waiting")
-                        : GiveService.decode(rows.get(i));
+                        : com.mrgregles.bsp_inventorysync.compat.BspCore.picture(GiveService.decode(rows.get(i))); // never the raid kit mark (see BspCore.picture)
             }
             view.setItem(i, s);
         }

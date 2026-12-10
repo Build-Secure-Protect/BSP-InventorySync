@@ -34,6 +34,7 @@ public final class EditorMenu extends ChestMenu {
         this.admin = admin;
         this.view = view;
         this.onConfirm = onConfirm;
+        com.mrgregles.bsp_inventorysync.PictureSlots.lock(this, EditorSession.SLOTS); // pictures: nothing takes from or puts into them without a click
         draw();
     }
 
@@ -60,9 +61,9 @@ public final class EditorMenu extends ChestMenu {
     /** Puts the session's picture on the screen and sends all of it, the cursor included. */
     private void draw() {
         for (int i = 0; i < EditorSession.SLOTS; i++) {
-            view.setItem(i, session.display(i));
+            view.setItem(i, com.mrgregles.bsp_inventorysync.compat.BspCore.picture(session.display(i))); // never the raid kit mark (see BspCore.picture)
         }
-        setCarried(session.cursor().copy());
+        setCarried(com.mrgregles.bsp_inventorysync.compat.BspCore.picture(session.cursor())); // virtual too: never the raid kit mark
         sendAllDataToRemote();
     }
 

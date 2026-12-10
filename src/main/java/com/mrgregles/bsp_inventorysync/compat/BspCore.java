@@ -65,13 +65,128 @@ public final class BspCore {
 
     private BspCore() {}
 
+    // ------------------------------------------------------------------ raid kit gear (BSP-Core 1.30.0 and later)
+
+    private static final String RAID_KITS = "com.mrgregles.bsp_core.api.BspRaidKits";
+    /** BSP-Core's KIT mark on raid kit gear ({@code BspRaidKits.MARK_TAG}), or its name since 1.30.0 when BSP-Core is older. */
+    static final String KIT_MARK = kitMark();
+    /** How deep BSP-Core looks for a mark inside an item (a box, a bundle): compound levels, a list and its element counting as one. A picture is cleaned deeper still. */
+    private static final int KIT_DEPTH = 8, STRIP_DEPTH = 32;
+    @Nullable private static final MethodHandle IS_KIT = find(RAID_KITS, "isKitItem", MethodType.methodType(boolean.class, ItemStack.class));
+
+    private static String kitMark() {
+        Object v = Reflect.constant(Reflect.type(RAID_KITS), "MARK_TAG");
+        return v instanceof String name && !name.isEmpty() ? name : "BspRaidKit";
+    }
+
+    /**
+     * Whether the stack is raid kit gear or holds some (inside a backpack or a box), as BSP-Core sees it: its own
+     * {@code BspRaidKits.isKitItem}, else the mark looked for the same way. Raid kit gear never leaves its raid.
+     */
+    public static boolean isKitGear(ItemStack stack) {
+        if (stack.isEmpty() || !stack.hasTag()) {
+            return false;
+        }
+        if (IS_KIT != null) {
+            try {
+                return (boolean) IS_KIT.invoke(stack);
+            } catch (Throwable t) {
+                if (!kitFailedOnce) {
+                    kitFailedOnce = true;
+                    BSPInventorySync.LOGGER.warn("BSP-InventorySync: BSP-Core's BspRaidKits.isKitItem failed ({}); raid kit gear is looked for by its mark", t.toString());
+                }
+            }
+        }
+        return holdsKitMark(stack.getTag(), 0);
+    }
+
+    private static volatile boolean kitFailedOnce;
+
+    /** BSP-Core's own search ({@code RaidMark.holds}): the mark here, else in compounds and lists of compounds, {@link #KIT_DEPTH} levels down. */
+    private static boolean holdsKitMark(CompoundTag t, int depth) {
+        if (t.contains(KIT_MARK, net.minecraft.nbt.Tag.TAG_COMPOUND)) {
+            return true;
+        }
+        if (depth >= KIT_DEPTH) {
+            return false;
+        }
+        for (String key : t.getAllKeys()) {
+            net.minecraft.nbt.Tag v = t.get(key);
+            if (v instanceof CompoundTag c && holdsKitMark(c, depth + 1)) {
+                return true;
+            }
+            if (v instanceof net.minecraft.nbt.ListTag l && l.getElementType() == net.minecraft.nbt.Tag.TAG_COMPOUND) {
+                for (int i = 0; i < l.size(); i++) {
+                    if (holdsKitMark(l.getCompound(i), depth + 1)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A picture of the stack, for the top part of this mod's screens, which only shows items that live in the store: the
+     * same stack without BSP-Core's KIT mark anywhere in it. Every tick BSP-Core hands a marked stack it finds in a screen's
+     * slots to the player, so a marked picture would become a real copy while the store kept the original.
+     */
+    public static ItemStack picture(ItemStack stack) {
+        ItemStack copy = stack.copy();
+        CompoundTag tag = copy.getTag();
+        if (tag != null && holdsMark(tag, STRIP_DEPTH)) {
+            stripMark(tag, STRIP_DEPTH);
+            if (tag.isEmpty()) {
+                copy.setTag(null);
+            }
+        }
+        return copy;
+    }
+
+    private static boolean holdsMark(net.minecraft.nbt.Tag t, int depth) {
+        if (t instanceof CompoundTag c) {
+            if (c.contains(KIT_MARK, net.minecraft.nbt.Tag.TAG_COMPOUND)) {
+                return true;
+            }
+            if (depth > 0) {
+                for (String key : c.getAllKeys()) {
+                    if (holdsMark(c.get(key), depth - 1)) {
+                        return true;
+                    }
+                }
+            }
+        } else if (t instanceof net.minecraft.nbt.ListTag l && depth > 0) {
+            for (net.minecraft.nbt.Tag e : l) {
+                if (holdsMark(e, depth - 1)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void stripMark(net.minecraft.nbt.Tag t, int depth) {
+        if (t instanceof CompoundTag c) {
+            c.remove(KIT_MARK);
+            if (depth > 0) {
+                for (String key : List.copyOf(c.getAllKeys())) {
+                    stripMark(c.get(key), depth - 1);
+                }
+            }
+        } else if (t instanceof net.minecraft.nbt.ListTag l && depth > 0) {
+            for (net.minecraft.nbt.Tag e : l) {
+                stripMark(e, depth - 1);
+            }
+        }
+    }
+
     @Nullable
     private static MethodHandle find(String className, String method, MethodType type) {
         try {
             Class<?> cls = Class.forName(className);
             return MethodHandles.publicLookup().findStatic(cls, method, type);
-        } catch (ClassNotFoundException | NoSuchMethodException | IllegalAccessException e) {
-            return null;
+        } catch (ClassNotFoundException | NoSuchMethodException | IllegalAccessException | LinkageError e) {
+            return null; // LinkageError: a BSP-Core class that failed to load must never break this class (it carries the totem rules)
         }
     }
 

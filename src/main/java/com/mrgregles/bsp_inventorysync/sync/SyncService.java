@@ -958,6 +958,11 @@ public final class SyncService {
                 }
             }
         }
+        if (player.containerMenu instanceof com.mrgregles.bsp_inventorysync.editor.EditorMenu) {
+            // the editor's cursor is virtual (a picture of the edited player's item, or one from the item list): never the admin's
+            player.containerMenu.setCarried(ItemStack.EMPTY);
+            return capture(player);
+        }
         ItemStack carried = player.containerMenu.getCarried();
         if (!carried.isEmpty() && !ItemRules.excluded(carried)) {
             inv.add(carried);

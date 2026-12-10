@@ -332,6 +332,14 @@ public final class GraveAccess {
      * there, then the others go into the main inventory (merging first); the part that does not fit stays in the grave.
      */
     static Plan plan(Inventory inv, GraveContents c, Collection<Integer> chosen) {
+        return plan(inv, c, chosen, false);
+    }
+
+    /**
+     * As above; with {@code kitGearRemoved} (a grave of another server, see {@link #raidGearStaysBehind}) chosen raid kit gear
+     * is always taken and needs no room, since it is removed instead of handed over.
+     */
+    static Plan plan(Inventory inv, GraveContents c, Collection<Integer> chosen, boolean kitGearRemoved) {
         List<ItemStack> slots = new ArrayList<>();
         for (int i = 0; i < 41; i++) {
             slots.add(inv.getItem(i).copy());
@@ -343,6 +351,9 @@ public final class GraveAccess {
         Set<Integer> wentHome = new HashSet<>();
         for (int i = 0; i < c.entries().size(); i++) {
             int home = GraveContents.invIndex(c.entries().get(i).slot());
+            if (kitGearRemoved && com.mrgregles.bsp_inventorysync.compat.BspCore.isKitGear(c.entries().get(i).stack())) {
+                continue;
+            }
             if (pick.contains(i) && home >= 0 && slots.get(home).isEmpty()) {
                 slots.set(home, c.entries().get(i).stack().copy());
                 wentHome.add(i);
@@ -355,6 +366,11 @@ public final class GraveAccess {
                 continue;
             }
             ItemStack stack = e.stack();
+            if (kitGearRemoved && com.mrgregles.bsp_inventorysync.compat.BspCore.isKitGear(stack)) {
+                taken.add(e); // removed in handOver: takes no room
+                targets.add(-1);
+                continue;
+            }
             if (wentHome.contains(i)) {
                 taken.add(e);
                 targets.add(GraveContents.invIndex(e.slot()));
@@ -404,7 +420,7 @@ public final class GraveAccess {
         ServerPlayer p = menu.player();
         Grave g = menu.grave();
         GraveContents c = menu.contents();
-        Plan plan = plan(p.getInventory(), c, chosen);
+        Plan plan = plan(p.getInventory(), c, chosen, raidGearStaysBehind(g));
         if (plan.taken().isEmpty()) {
             p.displayClientMessage(Component.literal("Make room in your inventory first.").withStyle(ChatFormatting.GOLD), true);
             return;
@@ -432,8 +448,9 @@ public final class GraveAccess {
                 reread(menu, store);
                 return;
             }
-            List<ItemStack> leftover = handOver(p, plan, g);
-            BSPInventorySync.LOGGER.info("BSP-InventorySync: {} took {} stack(s) from grave {} ({}'s){}", p.getGameProfile().getName(), plan.taken().size(),
+            Handed handed = handOver(p, plan, g);
+            List<ItemStack> leftover = handed.leftover();
+            BSPInventorySync.LOGGER.info("BSP-InventorySync: {} took {} stack(s) from grave {} ({}'s){}", p.getGameProfile().getName(), plan.taken().size() - handed.removed(),
                     g.shortId(), g.ownerName(), empties ? "; it is empty and gone" : "");
             Grave stored = next.nextRevision();
             if (empties) {
@@ -541,7 +558,7 @@ public final class GraveAccess {
                 for (int i = 0; i < c.entries().size(); i++) {
                     all.add(i);
                 }
-                Plan plan = plan(p.getInventory(), c, all);
+                Plan plan = plan(p.getInventory(), c, all, raidGearStaysBehind(g));
                 long now = System.currentTimeMillis();
                 CompoundTag extras = c.extras().copy();
                 extras.remove(RETURN_BY);
@@ -579,7 +596,8 @@ public final class GraveAccess {
             return;
         }
         Grave stored = planned.nextRevision();
-        List<ItemStack> leftover = handOver(p, plan, g);
+        Handed handed = handOver(p, plan, g);
+        List<ItemStack> leftover = handed.leftover();
         int xp = g.xp();
         boolean away = gone(p);
         if (xp > 0 && !away) {
@@ -599,7 +617,7 @@ public final class GraveAccess {
         if (!leftover.isEmpty() || keptXp > 0) {
             kept = keepForTaker(p, g, leftover, c.extras(), keptXp); // the XP goes with them when the player left meanwhile
         }
-        int returned = plan.taken().size() - leftover.size();
+        int returned = plan.taken().size() - leftover.size() - handed.removed(); // raid kit gear removed is not returned
         int left = plan.left().size() + leftover.size();
         int xpGiven = away ? 0 : xp;
         BSPInventorySync.LOGGER.info("BSP-InventorySync: {} returned grave {} ({}'s) to them: {} stack(s){}{}{}", by, g.shortId(), g.ownerName(), returned,
@@ -641,11 +659,14 @@ public final class GraveAccess {
      * here first when the grave comes from another server; what no longer fits, or everything when the player has left
      * or died meanwhile, is returned untouched.
      */
-    private List<ItemStack> handOver(ServerPlayer p, Plan plan, Grave g) {
+    /** What a hand-over did: the stacks it could not hand over after all, and how many stacks of raid kit gear it removed. */
+    record Handed(List<ItemStack> leftover, int removed) {}
+
+    private Handed handOver(ServerPlayer p, Plan plan, Grave g) {
         List<ItemStack> leftover = new ArrayList<>();
         if (gone(p)) {
             plan.taken().forEach(e -> leftover.add(e.stack().copy()));
-            return leftover;
+            return new Handed(leftover, 0);
         }
         Inventory inv = p.getInventory();
         List<ItemStack> room = new ArrayList<>();
@@ -654,8 +675,14 @@ public final class GraveAccess {
         }
         List<ItemStack> fits = new ArrayList<>();
         List<Integer> where = new ArrayList<>();
+        boolean elsewhere = raidGearStaysBehind(g);
+        List<ItemStack> kitGear = new ArrayList<>();
         for (int i = 0; i < plan.taken().size(); i++) {
             ItemStack s = plan.taken().get(i).stack().copy();
+            if (elsewhere && com.mrgregles.bsp_inventorysync.compat.BspCore.isKitGear(s)) {
+                kitGear.add(s); // raid kit gear never leaves its raid: taken out of the grave, never handed over here
+                continue;
+            }
             int target = plan.targets().get(i);
             if (target >= 0 && room.get(target).isEmpty()) {
                 room.set(target, s.copy());
@@ -686,7 +713,25 @@ public final class GraveAccess {
         }
         inv.setChanged();
         p.inventoryMenu.broadcastChanges();
-        return leftover;
+        if (!kitGear.isEmpty()) {
+            BSPInventorySync.LOGGER.info("BSP-InventorySync: {} stack(s) of raid kit gear from grave {} ({}'s, made on {}) were removed when {} took them on {}, "
+                    + "as raid kit gear never leaves its raid: {}", kitGear.size(), g.shortId(), g.ownerName(), g.serverId(), p.getGameProfile().getName(),
+                    graves.serverIdNow(), describe(kitGear.stream().map(k -> new GraveContents.Entry("", k)).toList()));
+            p.displayClientMessage(Component.literal(kitGear.size() + (kitGear.size() == 1 ? " stack" : " stacks")
+                    + " of raid kit gear stayed behind: raid gear never leaves its raid.").withStyle(ChatFormatting.GOLD), false);
+        }
+        return new Handed(leftover, kitGear.size());
+    }
+
+    /**
+     * Whether raid kit gear in this grave is removed instead of handed over here: the grave was made on another server of
+     * the network (recovered with /grave from anywhere, returned by an admin, or given). BSP-Core removes raid kit gear
+     * whenever a player leaves a server, so gear from a raid server is never a head start on another one. A grave of this
+     * server, or one with no server id (no network), hands it over as usual.
+     */
+    public boolean raidGearStaysBehind(Grave g) {
+        String here = graves.serverIdNow();
+        return !g.serverId().isEmpty() && !here.isEmpty() && !g.serverId().equals(here);
     }
 
     /**

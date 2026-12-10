@@ -31,7 +31,9 @@ public final class InventoryModule implements DataModule {
         Inventory inv = player.getInventory();
         out.put(ITEMS, Slots.save(inv));
         out.putInt(SELECTED, inv.selected);
-        ItemStack cursor = player.containerMenu.getCarried();
+        ItemStack cursor = player.containerMenu instanceof com.mrgregles.bsp_inventorysync.editor.EditorMenu
+                ? ItemStack.EMPTY // the editor's cursor is virtual: never saved as the admin's
+                : player.containerMenu.getCarried();
         if (!cursor.isEmpty() && !ItemRules.excluded(cursor)) {
             out.put(CURSOR, ItemCodec.save(cursor));
         }

@@ -4,6 +4,18 @@ All notable changes to BSP-InventorySync are recorded here. The format follows [
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-10
+
+### Fixed
+- **Raid kit gear could be copied from a grave** (found checking Region Guard's extraction raids against BSP-Core 1.31.0's raid kits). The top part of the grave screen, the waiting-items popup and the admin inventory editor only shows pictures of items kept elsewhere; BSP-Core takes any raid kit item (its KIT mark, `BspRaidKit`) it finds in a screen's slots and hands it to the player, every tick, so a picture of raid kit gear became a real copy while the grave (or the waiting stack, or the edited player) kept the original, again at every redraw. Pictures now never carry the mark, also inside a backpack or a box; taking from the grave, Deposit and the editor's confirm still hand over the real, marked items.
+
+- **An admin who disconnected with an item on the inventory editor's cursor kept it** (found in the audit of the raid kit fix; older than it). The editor's cursor is virtual (an item picked up from the edited player or the item list), but the logout save moved whatever was on the cursor into the admin's real inventory, and auto-saves wrote it into the admin's snapshots. Neither happens for the editor's screen now; the edited player keeps their items until the edit is confirmed. The editor's top slots are also locked like the grave screen's, so no other mod can move a picture out of them without a click.
+- An admin return of a grave from another server counted removed raid kit gear as returned (in the reply, the player's message, the log and `GraveReturn.returned`); raid kit gear to be removed no longer needs room in the inventory either.
+
+### Changed
+- **Raid kit gear never leaves its raid through a grave.** Taking from a grave made on another server of the network (recovered with `/grave` from anywhere, returned by an admin, or given) hands over everything but raid kit gear: that is taken out of the grave and removed, with no refund, the taker told and each stack logged, as BSP-Core removes raid kit gear whenever a player leaves a server. A grave taken from on its own server (a raider looting a grave in the raid) hands it over as before. "Another server" is by server id, so renaming a server's `storage.serverId` makes its older graves count as another server's.
+- Built and tested against BSP-Core 1.31.0, so the GameTests run BSP-Core's own raid kit check (raid kits exist from BSP-Core 1.30.0). It still runs with the BSP-Core versions it ran with before (without raid kits nothing changes).
+
 ## [0.9.0] - 2026-12-08
 
 ### Added
